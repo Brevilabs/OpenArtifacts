@@ -39,19 +39,19 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readD1Migrations } from "@cloudflare/vitest-plugin";
 
 const require = createRequire(import.meta.url);
-const { Miniflare } = require("miniflare");
+const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { chromium } = require("playwright-core");
 // A CommonJS export, fine in Node. Never start this file with
 // `node --input-type=module`: Miniflare's binding proxy runs a CommonJS worker
 // thread that inherits `execArgv`, dies on `require` under that flag, and leaves
 // the main thread blocked in `Atomics.wait` for good. A `.mjs` file is fine.
-const { readD1Migrations } = require("@cloudflare/vitest-pool-workers/config");
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SERVING = "openartifacts.site";
@@ -152,40 +152,42 @@ const frameOf = (page, docId) => page.frames().find((frame) => frameUrl(docId).t
 
 before(async () => {
   mkdirSync(BUILD, { recursive: true });
-  execFileSync(process.execPath, [require.resolve("wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--outdir", BUILD], {
+  execFileSync(process.execPath, [join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js"), "deploy", "--dry-run", "--outdir", BUILD], {
     cwd: ROOT,
     stdio: "pipe",
   });
 
   const vars = wranglerVars();
-  mf = new Miniflare({
-    modules: true,
-    scriptPath: join(BUILD, "index.js"),
-    compatibilityDate: "2026-03-01",
-    d1Databases: ["DB"],
-    r2Buckets: ["DOCS"],
-    // Roles are only offered where the comments object is bound.
-    durableObjects: { COMMENTS: { className: "DocComments", useSQLite: true } },
-    // The page validator reads the deploy time from this binding; wrangler.jsonc
-    // declares it, but this harness does not read wrangler.jsonc.
-    versionMetadata: "CF_VERSION_METADATA",
-    https: true,
-    port: 0,
-    bindings: {
-      SERVING_HOST: SERVING,
-      API_HOST: API,
-      APP_HOST: APP,
-      LEGACY_SERVING_HOST: "",
-      RETIRED_API_HOST: "",
-      READER_SESSION_SECRET: SECRET,
-      OAUTH_GITHUB_CLIENT_ID: "x",
-      OAUTH_GITHUB_CLIENT_SECRET: "y",
-      DEFAULT_PLAN: vars.DEFAULT_PLAN,
-      PLAN_LIMITS: vars.PLAN_LIMITS,
-      ACCOUNT_ACTION_URL: vars.ACCOUNT_ACTION_URL,
-      UPGRADE_URL: vars.UPGRADE_URL,
-    },
-  });
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: join(BUILD, "index.js"),
+      compatibilityDate: "2026-03-01",
+      d1Databases: ["DB"],
+      r2Buckets: ["DOCS"],
+      // Roles are only offered where the comments object is bound.
+      durableObjects: { COMMENTS: { className: "DocComments", useSQLite: true } },
+      // The page validator reads the deploy time from this binding; wrangler.jsonc
+      // declares it, but this harness does not read wrangler.jsonc.
+      versionMetadata: "CF_VERSION_METADATA",
+      https: true,
+      port: 0,
+      bindings: {
+        SERVING_HOST: SERVING,
+        API_HOST: API,
+        APP_HOST: APP,
+        LEGACY_SERVING_HOST: "",
+        RETIRED_API_HOST: "",
+        READER_SESSION_SECRET: SECRET,
+        OAUTH_GITHUB_CLIENT_ID: "x",
+        OAUTH_GITHUB_CLIENT_SECRET: "y",
+        DEFAULT_PLAN: vars.DEFAULT_PLAN,
+        PLAN_LIMITS: vars.PLAN_LIMITS,
+        ACCOUNT_ACTION_URL: vars.ACCOUNT_ACTION_URL,
+        UPGRADE_URL: vars.UPGRADE_URL,
+      },
+    }),
+  );
   const { port } = await mf.ready;
   mfPort = port;
 
