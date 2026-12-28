@@ -24,15 +24,15 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readD1Migrations } from "@cloudflare/vitest-plugin";
 
 const require = createRequire(import.meta.url);
-const { Miniflare } = require("miniflare");
+const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { chromium } = require("playwright-core");
-const { readD1Migrations } = require("@cloudflare/vitest-pool-workers/config");
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SERVING = "openartifacts.site";
@@ -220,36 +220,38 @@ const cardFor = (frame, remark) => frame.locator("[data-thread]", { hasText: rem
 
 before(async () => {
   mkdirSync(BUILD, { recursive: true });
-  execFileSync(process.execPath, [require.resolve("wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--outdir", BUILD], {
+  execFileSync(process.execPath, [join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js"), "deploy", "--dry-run", "--outdir", BUILD], {
     cwd: ROOT,
     stdio: "pipe",
   });
 
   const vars = wranglerVars();
-  mf = new Miniflare({
-    modules: true,
-    scriptPath: join(BUILD, "index.js"),
-    compatibilityDate: "2026-03-01",
-    d1Databases: ["DB"],
-    r2Buckets: ["DOCS"],
-    // The page validator reads the deploy time from this binding; wrangler.jsonc
-    // declares it, but this harness does not read wrangler.jsonc.
-    versionMetadata: "CF_VERSION_METADATA",
-    durableObjects: { COMMENTS: { className: "DocComments", useSQLite: true } },
-    https: true,
-    port: 0,
-    bindings: {
-      SERVING_HOST: SERVING,
-      API_HOST: API,
-      LEGACY_SERVING_HOST: "",
-      RETIRED_API_HOST: "",
-      READER_SESSION_SECRET: SECRET,
-      OAUTH_GITHUB_CLIENT_ID: "x",
-      OAUTH_GITHUB_CLIENT_SECRET: "y",
-      DEFAULT_PLAN: vars.DEFAULT_PLAN,
-      PLAN_LIMITS: vars.PLAN_LIMITS,
-    },
-  });
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      scriptPath: join(BUILD, "index.js"),
+      compatibilityDate: "2026-03-01",
+      d1Databases: ["DB"],
+      r2Buckets: ["DOCS"],
+      // The page validator reads the deploy time from this binding; wrangler.jsonc
+      // declares it, but this harness does not read wrangler.jsonc.
+      versionMetadata: "CF_VERSION_METADATA",
+      durableObjects: { COMMENTS: { className: "DocComments", useSQLite: true } },
+      https: true,
+      port: 0,
+      bindings: {
+        SERVING_HOST: SERVING,
+        API_HOST: API,
+        LEGACY_SERVING_HOST: "",
+        RETIRED_API_HOST: "",
+        READER_SESSION_SECRET: SECRET,
+        OAUTH_GITHUB_CLIENT_ID: "x",
+        OAUTH_GITHUB_CLIENT_SECRET: "y",
+        DEFAULT_PLAN: vars.DEFAULT_PLAN,
+        PLAN_LIMITS: vars.PLAN_LIMITS,
+      },
+    }),
+  );
   const { port } = await mf.ready;
 
   db = await mf.getD1Database("DB");

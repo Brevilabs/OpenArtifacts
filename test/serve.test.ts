@@ -2907,7 +2907,10 @@ describe("an invited-only document", () => {
       // The schema holds only the roles this Worker knows, so the newer role is read, not stored.
       const newer = new Proxy(env.DB, {
         get(target, prop, receiver) {
-          if (prop !== "batch") return Reflect.get(target, prop, receiver);
+          if (prop !== "batch") {
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          }
           return async (statements: D1PreparedStatement[]) =>
             (await target.batch<Record<string, unknown>>(statements)).map((result) => ({
               ...result,
