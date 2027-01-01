@@ -1,6 +1,6 @@
 {
   "name": "openartifacts",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Install the OpenArtifacts agent skill and publish agent-rendered HTML from the terminal",
   "keywords": [
     "agent-skills",
