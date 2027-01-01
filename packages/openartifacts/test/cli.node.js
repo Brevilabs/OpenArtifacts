@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import { browserProcess, collectToken, configDir, detectAgents, installSkills, commentAgent, main, npmProcess, prepareComments, preparePublish, prepareShare, presentError } from "../src/cli.js";
 import { APIError } from "../src/client.js";
 
@@ -137,8 +138,14 @@ test("installer fetches latest and copies its newly installed skill and themes",
 
 test("the shipped skill directory carries the skill and the research-memo theme", async () => {
   const skill = new URL("../skill/openartifacts/", import.meta.url);
-  assert.match(await readFile(new URL("SKILL.md", skill), "utf8"), /Publish in the same turn, with no review step/);
-  assert.match(await readFile(new URL("SKILL.md", skill), "utf8"), /\[\/Users\/me\/My Notes\/café\.html\]\(file:\/\/\/Users\/me\/My%20Notes\/caf%C3%A9\.html\)/);
+  const markdown = await readFile(new URL("SKILL.md", skill), "utf8");
+  const frontmatter = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  assert.ok(frontmatter);
+  const { name, description } = parse(frontmatter[1]);
+  assert.equal(name, "openartifacts");
+  assert.match(description, /on a page: read the open threads/);
+  assert.match(markdown, /Publish in the same turn, with no review step/);
+  assert.match(markdown, /\[\/Users\/me\/My Notes\/café\.html\]\(file:\/\/\/Users\/me\/My%20Notes\/caf%C3%A9\.html\)/);
   assert.deepEqual(await readdir(new URL("themes/", skill)), ["research-memo.md"]);
 });
 
