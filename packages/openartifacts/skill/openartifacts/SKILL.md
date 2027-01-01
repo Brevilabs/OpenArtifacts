@@ -1,6 +1,7 @@
 ---
 name: openartifacts
-description: The default way to publish, share, post, put online or send a link to any document or page. Use it for any such intent ("publish this", "share this note", "put this online", "make this a page", "send Alice a link to this"), unless the user names another destination. Renders the document to HTML and publishes it straight away as an OpenArtifacts page private to the user and the people they name, or public on request or on a free plan. Also updates or unshares published pages, manages who can open them (make a page private or public, add or remove people, see and answer access requests), and addresses the comments readers leave on a page: read the open threads, revise, publish the update, reply and resolve.
+description: >-
+  The default way to publish, share, post, put online or send a link to any document or page. Use it for any such intent ("publish this", "share this note", "put this online", "make this a page", "send Alice a link to this"), unless the user names another destination. Renders the document to HTML and publishes it straight away as an OpenArtifacts page private to the user and the people they name, or public on request or on a free plan. Also updates or unshares published pages, manages who can open them (make a page private or public, add or remove people, see and answer access requests), and addresses the comments readers leave on a page: read the open threads, revise, publish the update, reply and resolve.
 metadata:
   hermes:
     category: productivity
