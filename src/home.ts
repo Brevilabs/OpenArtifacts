@@ -19,11 +19,11 @@ import type { Env } from "./config.js";
 import { accountEmail, listPublisherDocs, searchPublisherDocs, type DocListRow } from "./db.js";
 import { scriptHashSource } from "./hash.js";
 import { escapeHtml } from "./page.js";
-import { HOME_PATH } from "./paths.js";
+import { HOME_PATH, SIGNIN_PREFIX } from "./paths.js";
 import { readerSecret } from "./reader-config.js";
 import { READER_CSP, READER_NOT_FOUND, readerResponse } from "./reader-pages.js";
 import { FAVICON_LINK, NOINDEX_META, OPENARTIFACTS_MARK_SVG } from "./render.js";
-import { signIn } from "./reader.js";
+import { HOSTED_APP, signIn } from "./reader.js";
 import { readSession } from "./session.js";
 import { publicDocUrl } from "./urls.js";
 
@@ -35,11 +35,11 @@ const PAGE_SIZE = 50;
 const HOME_STYLE = `<style>
 :root{color-scheme:dark;--bg-hsl:222 24% 4%;--line-hsl:219 16% 15%;--line-2-hsl:220 16% 10%;--text-hsl:214 12% 92%;--text-2-hsl:213 12% 64%;--text-3-hsl:216 9% 46%;--artifact-accent:#f6ae52;--artifact-accent-rgb:246 174 82;--bg:hsl(var(--bg-hsl));--text:hsl(var(--text-hsl));--shell:1060px;--font-archivo:"Archivo";--font-plex-mono:"IBM Plex Mono";--font-body:var(--font-archivo),ui-sans-serif,system-ui,sans-serif;--font-display:var(--font-archivo),"Helvetica Neue",Helvetica,Arial,sans-serif;--font-mono:var(--font-plex-mono),ui-monospace,Menlo,Consolas,monospace;--control-well:#0b0d10}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-family:var(--font-body);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}::selection{background:rgb(var(--artifact-accent-rgb)/.24);color:var(--text)}:focus-visible{outline:2px solid var(--artifact-accent);outline-offset:3px;border-radius:2px}
-header{height:56px;border-bottom:1px solid hsl(var(--line-hsl))}.header-inner{height:100%;max-width:var(--shell);margin:auto;padding-inline:clamp(20px,5vw,48px);display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:.75rem;color:var(--text);font-family:var(--font-display);font-size:18px;font-weight:700;letter-spacing:-.035em;text-decoration:none}.mark{display:block;width:1.75rem;height:1.75rem}.mark svg{display:block;width:100%;height:100%}.account{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:hsl(var(--line-2-hsl));border:1px solid hsl(var(--line-hsl));color:var(--text);font-size:.8rem;font-weight:600;text-decoration:none;text-transform:uppercase}.account:hover{border-color:var(--artifact-accent);color:var(--artifact-accent)}
+header{min-height:56px;border-bottom:1px solid hsl(var(--line-hsl))}.header-inner{min-height:56px;flex-wrap:wrap;gap:.5rem;padding-block:.5rem;max-width:var(--shell);margin:auto;padding-inline:clamp(20px,5vw,48px);display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:.75rem;color:var(--text);font-family:var(--font-display);font-size:18px;font-weight:700;letter-spacing:-.035em;text-decoration:none}.mark{display:block;width:1.75rem;height:1.75rem}.mark svg{display:block;width:100%;height:100%}.session{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;font-size:.875rem;color:hsl(var(--text-2-hsl));overflow-wrap:anywhere}.session bdi{color:var(--text)}.session a,.session button{color:var(--text);font:inherit;font-weight:500;background:none;border:none;cursor:pointer;padding:.4rem 0;text-decoration:underline;text-underline-offset:.25rem}.session a:hover,.session button:hover{color:var(--artifact-accent)}
 main{width:100%;max-width:var(--shell);margin-inline:auto;padding:2rem clamp(20px,5vw,48px)}.home-search{width:min(100%,40rem);margin:0 auto}.search-control{position:relative}.home-search input{width:100%;height:48px;padding:12px;background:var(--control-well);border:1px solid hsl(var(--line-hsl));border-radius:3px;color:var(--text);font:inherit}.home-search input:focus{border-color:var(--artifact-accent)}.home-search input::-webkit-search-cancel-button{display:none}.cli-hint{width:max-content;max-width:calc(100vw - 2*clamp(20px,5vw,48px));margin:.75rem 0 0;color:hsl(var(--text-2-hsl));font-size:.8125rem;line-height:1.6}.pages-section{margin-top:2rem}h1{margin:0 0 1rem;color:var(--text);font-family:var(--font-display);font-size:1.25rem;font-weight:600;letter-spacing:-.02em}.empty{color:hsl(var(--text-2-hsl));line-height:1.7}
 .cols,.pages li a{display:grid;grid-template-columns:minmax(0,1fr) 11rem 7rem;align-items:baseline;gap:1rem;padding:.75rem}.cols{padding-block:.5rem;border-bottom:1px solid hsl(var(--line-hsl));color:hsl(var(--text-3-hsl));font-family:var(--font-mono);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase}.pages{margin:0;padding:0;list-style:none}.pages li a{border-bottom:1px solid hsl(var(--line-2-hsl));color:var(--text);font-weight:500;text-decoration:none}.pages li a:hover,.pages li a:focus-visible{background:rgb(var(--artifact-accent-rgb)/.06)}.pages li a:hover .t{color:var(--artifact-accent)}.t{overflow-wrap:anywhere}.a,.d{color:hsl(var(--text-2-hsl));font-size:.875rem;font-weight:400}.d,.cols span:last-child{text-align:right}.more{display:inline-block;margin-top:1.5rem;color:var(--artifact-accent);font-weight:600}.more:hover{color:var(--text)}
 #page-suggestions{position:absolute;z-index:2;top:calc(100% + 2px);left:0;width:100%;margin:0;padding:0;list-style:none;background:var(--control-well);border:1px solid hsl(var(--line-hsl))}#page-suggestions[hidden]{display:none}#page-suggestions [role=option]{padding:.5rem .75rem;cursor:pointer;color:var(--text)}#page-suggestions [role=option][aria-selected=true]{background:rgb(var(--artifact-accent-rgb)/.12);outline:2px solid var(--artifact-accent);outline-offset:-2px}#page-suggestions .suggestion-url{display:block;color:hsl(var(--text-2-hsl));font-family:var(--font-mono);font-size:.75rem}.search-status{margin:.5rem 0 0;color:hsl(var(--text-2-hsl));font-size:.8125rem}
-@media(max-width:40rem){.cols{display:none}.pages li a{grid-template-columns:auto 1fr;gap:.2rem .3rem;padding-inline:0}.t{grid-column:1/-1}.d{text-align:left}.d::before{content:"·";margin-right:.3rem}}
+@media(max-width:40rem){.session{display:contents}.session span{order:1;flex-basis:100%}.brand{margin-right:auto}.cols{display:none}.pages li a{grid-template-columns:auto 1fr;gap:.2rem .3rem;padding-inline:0}.t{grid-column:1/-1}.d{text-align:left}.d::before{content:"·";margin-right:.3rem}}
 </style>`;
 
 /**
@@ -49,6 +49,12 @@ main{width:100%;max-width:var(--shell);margin-inline:auto;padding:2rem clamp(20p
  * changed. Built with `textContent`, never markup.
  */
 const HOME_SCRIPT = String.raw`(function () {
+  // Account opens in another tab. Drop this list when that tab signs out.
+  if ("BroadcastChannel" in window) {
+    const channel = new BroadcastChannel("oa-sign-out");
+    channel.onmessage = () => location.reload();
+  }
+  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
   const input = document.getElementById("page-search");
   const list = document.getElementById("page-suggestions");
   const status = document.getElementById("search-status");
@@ -180,16 +186,18 @@ export async function handleHome(request: Request, url: URL, env: Env): Promise<
   const more = last === undefined ? "" : `<a class="more" href="${HOME_PATH}?cursor=${encodeCursor(last)}">Show more</a>`;
   let account: URL | null = null;
   try { account = actionUrl(env); } catch { /* A misconfigured destination simply hides the button. */ }
-  const button = account === null ? "" : `<a class="account" href="${escapeHtml(account.toString())}" target="_blank" rel="noopener noreferrer" aria-label="Account">${escapeHtml(email.charAt(0))}</a>`;
+  const button = account === null ? "" : `<a class="account" href="${escapeHtml(account.toString())}" target="_blank" rel="noopener noreferrer" aria-label="Account">Account</a>`;
+  const logout = url.origin === HOSTED_APP
+    ? `<form method="post" action="${SIGNIN_PREFIX}/sign-out">`
+    : `<form method="post" action="${SIGNIN_PREFIX}/out"><input type="hidden" name="next" value="${HOME_PATH}">`;
   const body = shown.length === 0 && last === undefined
     ? '<p class="empty">Nothing published yet. Ask your agent to publish a page.</p>'
     : `<div class="cols" aria-hidden="true"><span>Title</span><span>Access</span><span>Updated</span></div><ul class="pages">${list}</ul>${more}`;
   const csp = `${READER_CSP}; script-src ${await scriptHashSource(HOME_SCRIPT)}; connect-src 'self'`;
-  const response = readerResponse(`<!doctype html>
+  return readerResponse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${NOINDEX_META}${FAVICON_LINK}<title>Your pages · OpenArtifacts</title>${HOME_STYLE}</head>
-<body><header><div class="header-inner"><div class="brand"><span class="mark" aria-hidden="true">${OPENARTIFACTS_MARK_SVG}</span>OpenArtifacts</div>${button}</div></header>
+<body><header><div class="header-inner"><div class="brand"><span class="mark" aria-hidden="true">${OPENARTIFACTS_MARK_SVG}</span>OpenArtifacts</div>
+<div class="session"><span>Signed in as <bdi>${escapeHtml(email)}</bdi></span>${button}${logout}<button type="submit">Sign out</button></form></div></div></header>
 <main><section class="home-search" role="search" aria-label="Your pages"><div class="search-control"><input id="page-search" type="search" role="combobox" aria-label="Search your pages" placeholder="Search your pages" aria-autocomplete="list" aria-expanded="false" aria-controls="page-suggestions" autocomplete="off" spellcheck="false"><ul id="page-suggestions" role="listbox" aria-label="Matching pages" hidden></ul></div><p id="search-status" role="status" class="search-status"></p><p class="cli-hint">Ask your agent to publish or unpublish any page with the OpenArtifacts CLI.</p></section>
 <section class="pages-section" aria-labelledby="page-title"><h1 id="page-title">Your pages</h1>${body}</section></main><script>${HOME_SCRIPT}</script></body></html>`, 200, csp);
-  response.headers.set("referrer-policy", "no-referrer");
-  return response;
 }
