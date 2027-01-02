@@ -55,6 +55,15 @@ const HOME_SCRIPT = String.raw`(function () {
     channel.onmessage = () => location.reload();
   }
   window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+  // Self-hosted sign-out and browsers without BroadcastChannel need a fallback.
+  async function checkSession() {
+    if (document.hidden) return;
+    const response = await fetch("/home?q=", { cache: "no-store" }).catch(() => null);
+    if (response?.status === 401 ||
+        (response?.ok && response.headers.get("X-Home-Session") !== document.body.dataset.session)) location.reload();
+  }
+  document.addEventListener("visibilitychange", checkSession);
+  window.addEventListener("focus", checkSession);
   const input = document.getElementById("page-search");
   const list = document.getElementById("page-suggestions");
   const status = document.getElementById("search-status");
@@ -163,13 +172,19 @@ export async function handleHome(request: Request, url: URL, env: Env): Promise<
   const secret = readerSecret(env);
   if (request.method !== "GET" || secret === null) return READER_NOT_FOUND();
   const search = url.searchParams.has("q");
-  const accountId = await readSession(request, secret, Date.now());
-  const email = accountId === null ? null : await accountEmail(env.DB, accountId);
-  if (search && (accountId === null || email === null)) return jsonResponse({ error: "sign_in_required" }, 401);
-  if (accountId === null || email === null) return signIn(env, HOME_PATH);
+  const session = await readSession(env.DB, request, secret, Date.now());
+  const email = session && await accountEmail(env.DB, session.accountId);
+  if (!session || !email) {
+    return search ? jsonResponse({ error: "sign_in_required" }, 401) : signIn(env, HOME_PATH);
+  }
+  const { accountId } = session;
   if (search) {
     const query = url.searchParams.get("q")!.trim();
-    if (!query) return jsonResponse({ pages: [] });
+    if (!query) {
+      const response = jsonResponse({ pages: [] });
+      response.headers.set("X-Home-Session", session.id);
+      return response;
+    }
     const rows = await searchPublisherDocs(env.DB, accountId, query);
     return jsonResponse({ pages: rows.map(row => ({ id: row.id, title: row.title, url: publicDocUrl(env, url, row.id) })) });
   }
@@ -196,7 +211,7 @@ export async function handleHome(request: Request, url: URL, env: Env): Promise<
   const csp = `${READER_CSP}; script-src ${await scriptHashSource(HOME_SCRIPT)}; connect-src 'self'`;
   return readerResponse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${NOINDEX_META}${FAVICON_LINK}<title>Your pages · OpenArtifacts</title>${HOME_STYLE}</head>
-<body><header><div class="header-inner"><div class="brand"><span class="mark" aria-hidden="true">${OPENARTIFACTS_MARK_SVG}</span>OpenArtifacts</div>
+<body data-session="${escapeHtml(session.id)}"><header><div class="header-inner"><div class="brand"><span class="mark" aria-hidden="true">${OPENARTIFACTS_MARK_SVG}</span>OpenArtifacts</div>
 <div class="session"><span>Signed in as <bdi>${escapeHtml(email)}</bdi></span>${button}${logout}<button type="submit">Sign out</button></form></div></div></header>
 <main><section class="home-search" role="search" aria-label="Your pages"><div class="search-control"><input id="page-search" type="search" role="combobox" aria-label="Search your pages" placeholder="Search your pages" aria-autocomplete="list" aria-expanded="false" aria-controls="page-suggestions" autocomplete="off" spellcheck="false"><ul id="page-suggestions" role="listbox" aria-label="Matching pages" hidden></ul></div><p id="search-status" role="status" class="search-status"></p><p class="cli-hint">Ask your agent to publish or unpublish any page with the OpenArtifacts CLI.</p></section>
 <section class="pages-section" aria-labelledby="page-title"><h1 id="page-title">Your pages</h1>${body}</section></main><script>${HOME_SCRIPT}</script></body></html>`, 200, csp);

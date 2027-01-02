@@ -294,9 +294,8 @@ async function popup(request: Request, url: URL, env: Env, now: number): Promise
   const bound = request.headers.get("sec-fetch-site") === "same-origin" || (binding?.d === doc && binding?.h === h);
   if (!bound) return popupRefusedPage(doc);
 
-  const accountId = await readSession(request, secret, now);
-  const signedIn = accountId !== null && (await accountEmail(env.DB, accountId)) !== null;
-  if (!signedIn || url.searchParams.get("switch") === "1") {
+  const session = await readSession(env.DB, request, secret, now);
+  if (!session || url.searchParams.get("switch") === "1" || (await accountEmail(env.DB, session.accountId)) === null) {
     const response = signIn(env, `${EMBED_SIGNIN_PATH}?doc=${doc}&h=${h}`);
     const proof = await signPayload(secret, "embed-signin", { d: doc, h }, now + EMBED_SIGNIN_TTL_MS);
     response.headers.append("set-cookie", cookie(embedCookieName(h), proof, EMBED_SIGNIN_TTL_MS / 1000));
@@ -304,18 +303,17 @@ async function popup(request: Request, url: URL, env: Env, now: number): Promise
   }
 
   if (!(await withinClientLimit(env.APPROVAL_LOOKUP_LIMITER, request))) return TOO_MANY();
-  await putEmbedHandoff(env.DB, doc, h, accountId, now);
-
-  const expiresAt = now + SHARE_TOKEN_TTL_MS;
-  const token = await shareToken(secret, accountId, doc, expiresAt);
+  const expiresAt = Math.min(now + SHARE_TOKEN_TTL_MS, session.expiresAt);
+  await putEmbedHandoff(env.DB, doc, h, session.accountId, now, session.id, expiresAt);
+  const token = await shareToken(secret, session.accountId, doc, session.id, expiresAt);
   const response = await popupDonePage(doc, token, expiresAt);
   response.headers.append("set-cookie", cookie(embedCookieName(h), "", 0));
   return response;
 }
 
-/** The per-document token: `oas_` and a signature over `{a, d}`, stateless and good until `expiresAt`. */
-async function shareToken(secret: string, accountId: string, docId: string, expiresAt: number): Promise<string> {
-  return SHARE_TOKEN_PREFIX + (await signPayload(secret, "share-token", { a: accountId, d: docId }, expiresAt));
+/** Both popup and poll issue a token tied to the same browser session. */
+async function shareToken(secret: string, accountId: string, docId: string, sessionId: string, expiresAt: number): Promise<string> {
+  return SHARE_TOKEN_PREFIX + (await signPayload(secret, "share-token", { a: accountId, d: docId, s: sessionId }, expiresAt));
 }
 
 /**
@@ -323,7 +321,7 @@ async function shareToken(secret: string, accountId: string, docId: string, expi
  * a handoff for. The row is found by the hash of the nonce, so only the frame
  * that made the nonce can take it, once. Pending, unknown, used and expired all
  * answer `404`. The token is minted here from the stored account id, which is
- * equivalent to storing it: it is a stateless signature over `{a, d}`, and no
+ * equivalent to storing it: it is a signature over the account, document and session id, and no
  * bearer value is ever written to D1.
  *
  * Polled every two seconds by a waiting frame, so it costs one D1 read per poll
@@ -360,11 +358,12 @@ async function claimToken(request: Request, url: URL, env: Env, now: number): Pr
   if (!(await withinClientLimit(env.EMBED_TOKEN_LIMITER, request))) {
     return errorResponse("slow_down", "Wait a few seconds before asking again.", NO_STORE);
   }
-  const accountId = await takeEmbedHandoff(env.DB, doc, await sha256Hex(nonce), now);
-  if (accountId === null) return errorResponse("not_found", "Nothing to collect.", NO_STORE);
+  const handoff = await takeEmbedHandoff(env.DB, doc, await sha256Hex(nonce), now);
+  if (!handoff) return errorResponse("not_found", "Nothing to collect.", NO_STORE);
 
-  const expiresAt = now + SHARE_TOKEN_TTL_MS;
-  return Response.json({ token: await shareToken(secret, accountId, doc, expiresAt), expiresAt }, { headers: NO_STORE });
+  const expiresAt = handoff.token_expires_at;
+  const token = await shareToken(secret, handoff.account_id, doc, handoff.session_id, expiresAt);
+  return Response.json({ token, expiresAt }, { headers: NO_STORE });
 }
 
 const noStore = (response: Response): Response => {

@@ -41,8 +41,10 @@ import {
   cookie,
   GRANT_COOKIE,
   readCookie,
-  signPayload,
+  revoked,
+  issueReadTicket,
   THREADS_READ_TTL_MS,
+  signPayload,
   verifyPayload,
 } from "./session.js";
 import { appOrigin } from "./urls.js";
@@ -84,6 +86,7 @@ export async function grantUrl(
   principal: string,
   now: number,
   knownCode: string | null = null,
+  session?: { id: string; expiresAt: number }, // API opens are authorized independently of the browser.
 ): Promise<{ url: string; expiresAt: number } | null> {
   const secret = readerSecret(env);
   if (secret === null || !env.SERVING_HOST?.trim()) return null;
@@ -97,8 +100,11 @@ export async function grantUrl(
   }
   const publisher = { code, origin: codeOrigin(env, code)! };
 
-  const expiresAt = now + URL_GRANT_TTL_MS;
-  const grant = await signPayload(secret, "grant-url", { l: publisher.code, p: principal }, expiresAt);
+  const until = session?.expiresAt ?? (now + URL_GRANT_TTL_MS + COOKIE_GRANT_TTL_MS);
+  const expiresAt = Math.min(now + URL_GRANT_TTL_MS, until);
+  const grant = await signPayload(secret, "grant-url", {
+    l: publisher.code, p: principal, s: session?.id ?? "cli", until: String(until),
+  }, expiresAt);
   return { url: `${publisher.origin}${docPath(SERVING_PREFIX, route)}?grant=${grant}`, expiresAt };
 }
 
@@ -191,20 +197,23 @@ async function publisherResponse(
 
   // A grant names this origin and a principal. Another publisher's grant carries
   // another code and is refused here, before the database is read.
-  const readGrant = (held: Record<string, string> | null) =>
-    held !== null && held.l === publisher.code && typeof held.p === "string" && held.p !== ""
-      ? held.p
-      : null;
+  // Old unbound grants must go back through /open once after the upgrade.
+  const urlGrant = threadsDoc === null ? url.searchParams.get("grant") : null;
+  const grant = urlGrant === null
+    ? await verifyPayload(secret, "grant-cookie", readCookie(request, GRANT_COOKIE), atMs)
+    : await verifyPayload(secret, "grant-url", urlGrant, atMs);
+  const sessionId = grant?.s;
+  const principal = grant?.l === publisher.code && sessionId &&
+    (sessionId === "cli" || !(await revoked(env.DB, sessionId))) ? grant.p : null;
 
   // The comments resource: the grant cookie and nothing else. Never the `?grant=`
   // swap (which would answer JSON with a redirect), and no cookie, a public
   // document, or a document the cookie may not read is a `404`, not the sign-in
   // redirect the page gets: a script cannot follow one.
   if (threadsDoc !== null) {
-    const principal = readGrant(await verifyPayload(secret, "grant-cookie", readCookie(request, GRANT_COOKIE), atMs));
-    if (principal === null) return threadsNotFound(method);
-    // Names no one, so every reader still gets the same answer: see `threadsResource`.
-    const readTicket = await signPayload(secret, "threads-read", { d: threadsDoc }, atMs + THREADS_READ_TTL_MS);
+    if (!principal || !sessionId) return threadsNotFound(method);
+    const expiry = Math.min(atMs + THREADS_READ_TTL_MS, Number(grant.exp));
+    const readTicket = await issueReadTicket(secret, threadsDoc, sessionId, expiry);
     return await threadsResource(env, method, threadsDoc, url.searchParams.get("v"), principal, async (doc) => {
       const verdict = judgeForPublisher(doc, publisher);
       return verdict === "ok" || verdict === "deleted" ? verdict : "missing";
@@ -215,27 +224,21 @@ async function publisherResponse(
   // Absolute: this host has no sign-in page, and a relative path would resolve here.
   const signIn = servingRedirect(`${app}${docPath("/open", route)}`, 302);
 
-  const urlGrant = url.searchParams.get("grant");
+  if (!principal || !sessionId) return signIn;
   if (urlGrant !== null) {
-    const principal = readGrant(await verifyPayload(secret, "grant-url", urlGrant, atMs));
-    if (principal === null) return signIn;
+    const expiresAt = Math.min(atMs + COOKIE_GRANT_TTL_MS, Number(grant.until));
     const held = await signPayload(
       secret,
       "grant-cookie",
-      { l: publisher.code, p: principal },
-      atMs + COOKIE_GRANT_TTL_MS,
+      { l: publisher.code, p: principal, s: sessionId },
+      expiresAt,
     );
     return servingRedirect(
       docPath(SERVING_PREFIX, route),
       303,
-      cookie(GRANT_COOKIE, held, COOKIE_GRANT_TTL_MS / 1000),
+      cookie(GRANT_COOKIE, held, Math.ceil((expiresAt - atMs) / 1000)),
     );
   }
-
-  const principal = readGrant(
-    await verifyPayload(secret, "grant-cookie", readCookie(request, GRANT_COOKIE), atMs),
-  );
-  if (principal === null) return signIn;
 
   // One read decides everything. The owner comparison comes before any branch
   // that reveals the document's state, so a host never confirms that another

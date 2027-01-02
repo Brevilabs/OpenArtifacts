@@ -10,7 +10,7 @@ import { sha256Hex } from "../src/hash.js";
 import { newAccountId, newApiToken, newTokenId, SHARE_TOKEN_PREFIX } from "../src/ids.js";
 import worker from "../src/index.js";
 import { linkExternalOwner } from "../src/owners.js";
-import { signPayload } from "../src/session.js";
+import { issueReadTicket, signPayload } from "../src/session.js";
 import { threadsObjectKey } from "../src/storage.js";
 
 /**
@@ -102,7 +102,7 @@ async function person(email: string, name: string | null, plan = "pro"): Promise
 
 /** The Share popover's token for `who` on `docId`: what the comments frame holds. */
 const frame = async (who: Person, docId: string, exp = Date.now() + 60_000) =>
-  SHARE_TOKEN_PREFIX + (await signPayload(SECRET, "share-token", { a: who.id, d: docId }, exp));
+  SHARE_TOKEN_PREFIX + (await signPayload(SECRET, "share-token", { a: who.id, d: docId, s: "test" }, exp));
 
 const invite = (docId: string, email: string, role: "view" | "comment") =>
   env.DB.prepare("INSERT INTO doc_invites (doc_id, email, role, created_at) VALUES (?, ?, ?, ?)")
@@ -1094,7 +1094,7 @@ describe("the embed family", () => {
     await created(await thread(priv, alice.token));
     const read = (ticket: string, credential: string | null = null) =>
       send("GET", `/embed/api/docs/${priv}/threads`, credential, undefined, {}, { "x-openartifacts-read-ticket": ticket });
-    const ticketFor = (docId: string, exp = Date.now() + 60_000) => signPayload(SECRET, "threads-read", { d: docId }, exp);
+    const ticketFor = (docId: string, exp = Date.now() + 60_000) => issueReadTicket(SECRET, docId, "test", exp);
 
     const body = await threadsOf(await read(await ticketFor(priv)));
     expect(body.threads[0]!.comments[0]!.author.name).toBe("Alice's agent");

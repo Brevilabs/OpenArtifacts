@@ -1,6 +1,6 @@
 /**
  * The per-document token the Share popover and the comments frame hold
- * (`oas_…`, a signed `{a: accountId, d: docId}`, 24 hours), checked once for
+ * (`oas_…`, a signed `{a: accountId, d: docId, s: sessionId}`, 24 hours), checked once for
  * every `/embed/api/…` route that takes it.
  *
  * Its own file so the two families of routes (the Share popover's access
@@ -12,7 +12,7 @@ import type { Env } from "./config.js";
 import { accountEmail } from "./db.js";
 import { SHARE_TOKEN_PREFIX } from "./ids.js";
 import { readerSecret } from "./reader-config.js";
-import { verifyPayload } from "./session.js";
+import { revoked, verifyPayload } from "./session.js";
 
 /** The account a valid token stands for, and the address it signed in with. */
 export interface FrameIdentity {
@@ -43,6 +43,7 @@ export async function verifyFrameToken(
   if (bearer === null || !bearer.startsWith(SHARE_TOKEN_PREFIX)) return null;
   const claims = await verifyPayload(secret, "share-token", bearer.slice(SHARE_TOKEN_PREFIX.length), now);
   if (typeof claims?.a !== "string" || claims.a === "" || (docId !== null && claims.d !== docId)) return null;
+  if (!claims.s || await revoked(env.DB, claims.s)) return null;
   const email = await accountEmail(env.DB, claims.a);
   return email === null ? null : { accountId: claims.a, email };
 }

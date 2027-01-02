@@ -1,5 +1,5 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/config.js";
 import { scriptHashSource, sha256Hex } from "../src/hash.js";
 import { newAccountId, newApiToken, newDocId, newTokenId } from "../src/ids.js";
@@ -68,6 +68,23 @@ describe("Hosted browser session", () => {
   const brand = "https://openartifacts.ai";
   const hosts = { ...HOSTS, APP_HOST: "app.openartifacts.ai" };
 
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("leaves both sessions alone if the account site cannot finish sign-out", async () => {
+    const headers = { ...await session((await account()).id), origin: app };
+    const probe = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockRejectedValueOnce(new Error("unreachable"));
+    for (let i = 0; i < 2; i++) {
+      const res = await get(app + "/signin/sign-out", hosts, headers, "POST");
+      expect(res.status).toBe(503);
+      expect(res.headers.has("set-cookie")).toBe(false);
+      expect(await res.text()).toContain("still signed in");
+      expect(await (await get(app + "/home", hosts, headers)).text()).toContain("Your pages");
+    }
+    expect(probe).toHaveBeenCalledWith(brand + "/account/sign-out", expect.objectContaining({ method: "HEAD" }));
+  });
+
   it("reports only a boolean to the landing page, including for stale sessions", async () => {
     const me = await account();
     const path = app + "/signin/session";
@@ -98,6 +115,7 @@ describe("Hosted browser session", () => {
     expect(html).toContain(`Signed in as <bdi>${me.email}</bdi>`);
     expect(html).toContain('<form method="post" action="/signin/sign-out"><button type="submit">Sign out</button>');
     const path = app + "/signin/sign-out";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
     for (const origin of [app, brand]) {
       const res = await get(path, hosts, { ...headers, origin }, "POST");
       expect(res.headers.get("set-cookie")).toContain("__Host-oa_session=;");
@@ -106,6 +124,7 @@ describe("Hosted browser session", () => {
       const body = await res.text();
       expect(body).toContain('method="post" action="https://openartifacts.ai/account/sign-out"');
       expect(body).not.toContain(me.email);
+      expect(await (await get(app + "/signin/session", hosts, { ...headers, origin: brand })).json()).toEqual({ signedIn: false });
       const script = /<script>(.*?)<\/script>/.exec(body)![1]!;
       expect(res.headers.get("content-security-policy")).toContain(await scriptHashSource(script));
     }
@@ -238,7 +257,13 @@ describe("GET /home", () => {
     expect(signedOut.headers.get("cache-control")).toBe("no-store");
     expect(await signedOut.json()).toEqual({ error: "sign_in_required" });
     const me = await account();
-    const empty = await get(`${API}/home?q=%20%20%20`, HOSTS, await session(me.id));
+    const headers = await session(me.id);
+    const empty = await get(`${API}/home?q=%20%20%20`, HOSTS, headers);
+    const marker = empty.headers.get("X-Home-Session");
+    expect(marker).toBeTruthy();
+    expect(await (await get(`${API}/home`, HOSTS, headers)).text()).toContain(`data-session="${marker}"`);
+    const other = await get(`${API}/home?q=`, HOSTS, await session((await account()).id));
+    expect(other.headers.get("X-Home-Session")).not.toBe(marker);
     expect(empty.status).toBe(200);
     expect(empty.headers.get("content-type")).toContain("application/json");
     expect(empty.headers.get("cache-control")).toBe("no-store");

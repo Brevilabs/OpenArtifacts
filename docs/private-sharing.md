@@ -201,8 +201,8 @@ carries them too.
 
 | | Lifetime | Holds |
 | --- | --- | --- |
-| Reader session `__Host-oa_session`, on the app host | 30 days | An account id |
-| URL grant `?grant=` | 60 seconds | A publisher's origin code and a principal |
+| Reader session `__Host-oa_session`, on the app host | 30 days | An account id and a session id |
+| URL grant `?grant=` | 60 seconds | A publisher's origin code, principal and session id or CLI marker |
 | Origin cookie `__Host-oa_grant`, on that publisher's origin | 1 hour | The same grant, re-signed |
 
 All three are `HttpOnly; Secure; SameSite=Lax; Path=/` with no `Domain`, so each
@@ -210,8 +210,11 @@ is a `__Host-` cookie (the URL grant is not a cookie). The grant names the
 origin, not a document: it is refused on any other label host, and **every
 document is checked against `canRead` in D1 again on every request**, which is
 why removing a person takes effect on their next request. Sign-out clears the
-session at once; a publisher origin's grant cookie can outlive it by up to an
-hour, still subject to the live check.
+session cookie and records its id in D1. The next request rejects that session,
+its grants, Share tokens, pending handoffs and comment read tickets. Each browser
+has its own session. CLI grants remain independent. Browser credentials expire
+with their issuing session or sooner. Sign-out and successful account switches
+remove expired records and revoke the outgoing session.
 
 Each value is an HMAC-SHA256 over a short JSON payload with an expiry, keyed by
 `READER_SESSION_SECRET`, and **the purpose is part of the signed input**
@@ -328,12 +331,14 @@ A reader is an `accounts` row, the same principal a publisher is. There is no
   code keeps the count of wrong guesses, and a code that has used them all cannot
   be replaced until it expires. There is no newsletter choice for a reader.
 - **The session** is `__Host-oa_session` on the app host (`HttpOnly`, `Secure`,
-  `SameSite=Lax`, `Path=/`, 30 days): an HMAC over `{accountId, expiresAt}`.
-  Stateless, and sign-out (**Use another account**) clears it. Only `/open`,
-  `/open/{docId}/request`, `/share/{docId}`, `/signin` and the Share popover's
-  popup, `/embed/sign-in`, read it, and `/api/v1` stays bearer-only, so the cookie
-  adds no cross-site request surface to the API.
-- **Every cookie-authenticated `POST` is held to a same-origin check**
+  `SameSite=Lax`, `Path=/`, 30 days). **Use another account** also revokes it.
+  The hosted brand site can ask `GET /signin/session` for a signed-in flag.
+  The API at `/api/v1` still requires a bearer token.
+- **Hosted sign-out** accepts `POST /signin/sign-out` from the app or the exact
+  brand origin. The app checks that the account site is ready, revokes the
+  browser session and posts to the brand site's fixed account sign-out route.
+  Each host clears its own cookies.
+- **Other cookie-authenticated writes use a same-origin check**
   (`sameOriginPost`). `SameSite=Lax` alone is not enough: every host under the brand
   domain is same-site with the app host, and Lax cookies ride same-site `POST`s.
   The request route and every share-page write require `Sec-Fetch-Site:
@@ -353,8 +358,9 @@ A reader is an `accounts` row, the same principal a publisher is. There is no
   own origin. It is refused by `/api/v1`, by every sign-in page and by the
   comments frame. A document's script can use it; that is why it can do nothing
   but read what its own publisher already holds. The threads JSON it reads carries
-  a five-minute **read ticket** naming the document and no reader; the comments
-  frame, given it by the page, reads that same JSON from the app host so it can
+  a five-minute **read ticket** bound to the document. A fresh AES-GCM nonce
+  hides the session id on each read. The comments frame uses the ticket to
+  read that same JSON from the app host so it can
   trust the names. The ticket reads nothing the page does not already hold.
 - The **API-host session signs in and mints**: the origin grant, the owner route
   and the Share popover's token; the comments frame reuses that token, with
@@ -644,9 +650,8 @@ Seeing the popup's URL yields only the hash, which collects nothing; the nonce n
 leaves the frame's memory except in the claim, and the claim is rate limited per
 client address. The row lives in its own table, `embed_handoffs`, keyed by that hash
 (a claim must name the document too), and the next popup to write one sweeps what
-was never collected. The token is minted at claim time from the stored account id,
-which is equivalent to storing it (it is a stateless signature over the account and the
-document), and no bearer value is ever written to D1. The popup's message goes to
+was never collected. The token is minted at claim time from the stored account and
+session ids. D1 stores no bearer value. The popup's message goes to
 its own origin, never `*`, and the frame acts only on a message from the window its
 own `window.open` returned, for this document, from this origin: a message from the
 embedding page or any other window does nothing.
@@ -904,9 +909,8 @@ subdomain needs a paid certificate for `*.docs.example.net`.
   invitee is looking.
 - **Browsers with no Fetch Metadata** (Safari before 16.4) cannot sign in to the
   popover and use the share page.
-- **A popover token outlives sign-out** by up to 24 hours. It can do only what that
-  account may already do to that one document, every call is authorised live, and it
-  lives in storage no document's script can read.
+- **A popover token** lasts up to 24 hours. The app checks its session on
+  each call, so a stored token stops working on sign-out.
 - **A waiting frame polls** once every two seconds for at most ten minutes, and
   gives up quietly after that.
 - **A Copilot owner whose license key is not linked to a browser account** reaches
