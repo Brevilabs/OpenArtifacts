@@ -202,7 +202,8 @@ export async function handleHome(request: Request, url: URL, env: Env): Promise<
   let account: URL | null = null;
   try { account = actionUrl(env); } catch { /* A misconfigured destination simply hides the button. */ }
   const button = account === null ? "" : `<a class="account" href="${escapeHtml(account.toString())}" target="_blank" rel="noopener noreferrer" aria-label="Account">Account</a>`;
-  const logout = url.origin === HOSTED_APP
+  const hosted = url.origin === HOSTED_APP;
+  const logout = hosted
     ? `<form method="post" action="${SIGNIN_PREFIX}/sign-out">`
     : `<form method="post" action="${SIGNIN_PREFIX}/out"><input type="hidden" name="next" value="${HOME_PATH}">`;
   const body = shown.length === 0 && last === undefined
@@ -213,6 +214,6 @@ export async function handleHome(request: Request, url: URL, env: Env): Promise<
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${NOINDEX_META}${FAVICON_LINK}<title>Your pages · OpenArtifacts</title>${HOME_STYLE}</head>
 <body data-session="${marker}"><header><div class="header-inner"><div class="brand"><span class="mark" aria-hidden="true">${OPENARTIFACTS_MARK_SVG}</span>OpenArtifacts</div>
 <div class="session"><span>Signed in as <bdi>${escapeHtml(email)}</bdi></span>${button}${logout}<button type="submit">Sign out</button></form></div></div></header>
-<main><section class="home-search" role="search" aria-label="Your pages"><p class="sign-out-note">Signing out clears My pages and Account. Private page access can continue until its one-hour limit. Share and comment access can last up to 24 hours.</p><div class="search-control"><input id="page-search" type="search" role="combobox" aria-label="Search your pages" placeholder="Search your pages" aria-autocomplete="list" aria-expanded="false" aria-controls="page-suggestions" autocomplete="off" spellcheck="false"><ul id="page-suggestions" role="listbox" aria-label="Matching pages" hidden></ul></div><p id="search-status" role="status" class="search-status"></p><p class="cli-hint">Ask your agent to publish or unpublish any page with the OpenArtifacts CLI.</p></section>
+<main><section class="home-search" role="search" aria-label="Your pages"><p class="sign-out-note">Signing out clears My pages${hosted ? " and Account" : ""}. Private page access can continue until its one-hour limit. Share and comment access can last up to 24 hours.</p><div class="search-control"><input id="page-search" type="search" role="combobox" aria-label="Search your pages" placeholder="Search your pages" aria-autocomplete="list" aria-expanded="false" aria-controls="page-suggestions" autocomplete="off" spellcheck="false"><ul id="page-suggestions" role="listbox" aria-label="Matching pages" hidden></ul></div><p id="search-status" role="status" class="search-status"></p><p class="cli-hint">Ask your agent to publish or unpublish any page with the OpenArtifacts CLI.</p></section>
 <section class="pages-section" aria-labelledby="page-title"><h1 id="page-title">Your pages</h1>${body}</section></main><script>${HOME_SCRIPT}</script></body></html>`, 200, csp);
 }

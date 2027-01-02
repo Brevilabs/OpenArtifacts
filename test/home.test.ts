@@ -113,6 +113,7 @@ describe("Hosted browser session", () => {
     expect(html).toContain(`Signed in as <bdi>${me.email}</bdi>`);
     expect(html).toContain('<form method="post" action="/signin/sign-out"><button type="submit">Sign out</button>');
     expect(html).toContain('role="search" aria-label="Your pages">');
+    expect(html).toContain("Signing out clears My pages and Account.");
     expect(html).toContain("Share and comment access can last up to 24 hours.");
     const path = app + "/signin/sign-out";
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
@@ -183,6 +184,7 @@ describe("GET /home", () => {
     expect(csp).not.toContain("script-src 'unsafe-inline'");
     // Nothing from a third party: the fonts are named, not loaded.
     expect(html).not.toContain("fonts.googleapis.com");
+    expect(html).toContain("Signing out clears My pages.");
     expect(csp).not.toMatch(/font-src|https:/);
 
     expect(html).toContain("Your pages");
