@@ -114,6 +114,8 @@ describe("Hosted browser session", () => {
     const html = await (await get(app + "/home", hosts, headers)).text();
     expect(html).toContain(`Signed in as <bdi>${me.email}</bdi>`);
     expect(html).toContain('<form method="post" action="/signin/sign-out"><button type="submit">Sign out</button>');
+    expect(html).toContain('role="search" aria-label="Your pages">');
+    expect(html).toContain("Share and comment access can last up to 24 hours.");
     const path = app + "/signin/sign-out";
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
     for (const origin of [app, brand]) {
@@ -124,7 +126,7 @@ describe("Hosted browser session", () => {
       const body = await res.text();
       expect(body).toContain('method="post" action="https://openartifacts.ai/account/sign-out"');
       expect(body).not.toContain(me.email);
-      expect(await (await get(app + "/signin/session", hosts, { ...headers, origin: brand })).json()).toEqual({ signedIn: false });
+      expect(res.headers.get("set-cookie")).toContain("__Host-oa_login=;");
       const script = /<script>(.*?)<\/script>/.exec(body)![1]!;
       expect(res.headers.get("content-security-policy")).toContain(await scriptHashSource(script));
     }

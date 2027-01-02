@@ -9,7 +9,7 @@ import { linkExternalOwner } from "../src/owners.js";
 import { ORIGIN_CODE, originCode } from "../src/origin-code.js";
 import { grantUrl } from "../src/private.js";
 import { readerSignInConfigured } from "../src/reader-config.js";
-import { sessionRedirect, signPayload, validReadTicket, verifyPayload } from "../src/session.js";
+import { signPayload, verifyPayload } from "../src/session.js";
 import { FAVICON_LINK, NOINDEX_META, OPENARTIFACTS_FOOTER, OPENARTIFACTS_HEADER, OPENARTIFACTS_MARK_SVG } from "../src/render.js";
 import { OPENARTIFACTS_BAR_SPACER, OPENARTIFACTS_BAR_STYLE } from "../src/render.js";
 import { SHARE_TOKEN_PREFIX } from "../src/ids.js";
@@ -966,18 +966,18 @@ describe("an invited-only document", () => {
     const signIn = `${API}/open/${doc.docId}`;
 
     // An expired URL grant is refused before any read: sent to sign in, no cookie.
-    const expiredUrl = await signPayload(SECRET_K, "grant-url", { l: label, p: doc.owner, s: "cli" }, Date.now() - 1);
+    const expiredUrl = await signPayload(SECRET_K, "grant-url", { l: label, p: doc.owner }, Date.now() - 1);
     const refusedUrl = await getFrom(`${doc.host}/d/${doc.docId}?grant=${expiredUrl}`, {}, PRIVATE);
     expect(refusedUrl.status).toBe(302);
     expect(refusedUrl.headers.get("location")).toBe(signIn);
     expect(refusedUrl.headers.get("set-cookie")).toBeNull();
 
     // A fresh one of the same shape is accepted, so the refusal above is the expiry.
-    const freshUrl = await signPayload(SECRET_K, "grant-url", { l: label, p: doc.owner, s: "cli", until: String(Date.now() + 3600000) }, Date.now() + 60_000);
+    const freshUrl = await signPayload(SECRET_K, "grant-url", { l: label, p: doc.owner }, Date.now() + 60_000);
     expect((await getFrom(`${doc.host}/d/${doc.docId}?grant=${freshUrl}`, {}, PRIVATE)).status).toBe(303);
 
     // An expired cookie grant is no credential: the page is not served.
-    const expiredCookie = await signPayload(SECRET_K, "grant-cookie", { l: label, p: doc.owner, s: "cli" }, Date.now() - 1);
+    const expiredCookie = await signPayload(SECRET_K, "grant-cookie", { l: label, p: doc.owner }, Date.now() - 1);
     const refusedCookie = await getFrom(`${doc.host}/d/${doc.docId}`, { headers: { cookie: `__Host-oa_grant=${expiredCookie}` } }, PRIVATE);
     expect(refusedCookie.status).toBe(302);
     expect(refusedCookie.headers.get("location")).toBe(signIn);
@@ -1306,8 +1306,8 @@ describe("an invited-only document", () => {
   const SECRET = PRIVATE.READER_SESSION_SECRET;
 
   /** The session cookie a browser holds after signing in as `accountId`. */
-  const sessionFor = async (accountId: string, exp = Date.now() + 2 * 86_400_000) =>
-    `__Host-oa_session=${await signPayload(SECRET, "session", { a: accountId }, exp)}`;
+  const sessionFor = async (accountId: string) =>
+    `__Host-oa_session=${await signPayload(SECRET, "session", { a: accountId }, Date.now() + 60_000)}`;
 
   /** An Email Service stub that keeps what it was asked to send. */
   function mailbox() {
@@ -1889,65 +1889,10 @@ describe("an invited-only document", () => {
 
     /** A per-document token, minted directly the way the claim route does. */
     const tokenFor = async (accountId: string, docId: string, exp = Date.now() + 60_000, purpose: "share-token" | "session" = "share-token") =>
-      SHARE_TOKEN_PREFIX + (await signPayload(SECRET, purpose, { a: accountId, d: docId, s: "test" }, exp));
+      SHARE_TOKEN_PREFIX + (await signPayload(SECRET, purpose, { a: accountId, d: docId }, exp));
     const embedApi = (path: string, token: string | null, init: RequestInit = {}, over: Partial<Env> = OPEN) =>
       sendTo(init.method ?? "GET", `${API}/embed/api/docs/${path}`, { ...init, headers: { ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...(init.headers as Record<string, string> | undefined) } }, over);
     const json = (value: unknown): RequestInit => ({ headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
-
-    it("caps private and Share access at session expiry and revokes both on account switch", async () => {
-      const doc = await privateDoc();
-      const owner = await ownerAccount(doc);
-      const end = Date.now() + 45_000;
-      const cookie = await sessionFor(owner, end);
-      const opened = await getFrom(`${API}/open/${doc.docId}`, { headers: { cookie } }, OPEN);
-      const url = opened.headers.get("location")!;
-      const held = (await getFrom(url, {}, OPEN)).headers.get("set-cookie")!.split(";")[0]!;
-      const read = () => getFrom(`${doc.host}/d/${doc.docId}/threads`, { headers: { cookie: held } }, OPEN);
-      const { readTicket } = await (await read()).json<{ readTicket: string }>();
-      expect(await validReadTicket(env.DB, SECRET, doc.docId, readTicket, end - 1)).toBe(true);
-      expect(await validReadTicket(env.DB, SECRET, doc.docId, readTicket, end)).toBe(false);
-
-      const nonce = newNonce();
-      await popup(doc.docId, await sha256Hex(nonce), { cookie, ...SAME_ORIGIN });
-      const { token, expiresAt } = await (await claim({ doc: doc.docId, nonce })).json<{ token: string; expiresAt: number }>();
-      expect(expiresAt).toBe(end);
-      expect((await embedApi(doc.docId + "/access", token)).status).toBe(200);
-
-      const request = new Request(API + "/signin/code", { headers: { cookie } });
-      await sessionRedirect(env.DB, request, SECRET, "replacement", "/home", Date.now());
-      expect((await read()).status).toBe(404);
-      expect((await embedApi(doc.docId + "/access", token)).status).toBe(401);
-    });
-
-    it("sign-out revokes this browser's private page, comments, Share and pending popup only", async () => {
-      const doc = await privateDoc();
-      const owner = await ownerAccount(doc);
-      const session = await sessionFor(owner);
-      const other = `__Host-oa_session=${await signPayload(SECRET, "session", { a: owner, s: "other" }, Date.now() + 60_000)}`;
-      const open = (cookie: string) => getFrom(`${API}/open/${doc.docId}`, { headers: { cookie } }, OPEN);
-      const grant = (await open(session)).headers.get("location")!;
-      const cookie = (await getFrom(grant, {}, OPEN)).headers.get("set-cookie")!.split(";")[0]!;
-      const read = (suffix = "") => getFrom(`${doc.host}/d/${doc.docId}${suffix}`, { headers: { cookie } }, OPEN);
-      expect((await read()).status).toBe(200);
-      const { readTicket } = await (await read("/threads")).json<{ readTicket: string }>();
-      expect(await validReadTicket(env.DB, SECRET, doc.docId, readTicket, Date.now())).toBe(true);
-      const nonce = newNonce();
-      const done = await popup(doc.docId, await sha256Hex(nonce), { cookie: session, ...SAME_ORIGIN });
-      const token = /data-token="([^"]+)"/.exec(await done.text())![1]!;
-      expect((await embedApi(doc.docId + "/access", token)).status).toBe(200);
-      const out = await sendTo("POST", API + "/signin/out", {
-        headers: { cookie: session, ...SAME_ORIGIN }, body: new URLSearchParams({ next: "/home" }),
-      }, OPEN);
-      expect(out.status).toBe(303);
-      expect((await open(session)).status).toBe(200);
-      expect((await open(other)).status).toBe(302);
-      expect((await getFrom(grant, {}, OPEN)).status).toBe(302);
-      expect((await read()).status).toBe(302);
-      expect((await read("/threads")).status).toBe(404);
-      expect(await validReadTicket(env.DB, SECRET, doc.docId, readTicket, Date.now())).toBe(false);
-      expect((await embedApi(doc.docId + "/access", token)).status).toBe(401);
-      expect((await claim({ doc: doc.docId, nonce })).status).toBe(404);
-    });
 
     it("S4: serves the same frame for every id, framed only by the document's own serving origin", async () => {
       const publicDoc = await privateDoc("a public page", KEY, "anyone");
@@ -2168,15 +2113,15 @@ describe("an invited-only document", () => {
       const T = Date.now();
 
       // The row lives a minute and one use, with the time passed explicitly.
-      await putEmbedHandoff(env.DB, doc.docId, h, owner, T, "test", T + 86_400_000);
+      await putEmbedHandoff(env.DB, doc.docId, h, owner, T);
       expect(await takeEmbedHandoff(env.DB, doc.docId, h, T + 60_001)).toBeNull();
-      await putEmbedHandoff(env.DB, doc.docId, h, owner, T, "test", T + 86_400_000);
+      await putEmbedHandoff(env.DB, doc.docId, h, owner, T);
       expect(await takeEmbedHandoff(env.DB, other.docId, h, T + 1_000)).toBeNull();
-      expect(await takeEmbedHandoff(env.DB, doc.docId, h, T + 59_000)).toMatchObject({ account_id: owner, session_id: "test" });
+      expect(await takeEmbedHandoff(env.DB, doc.docId, h, T + 59_000)).toBe(owner);
       expect(await takeEmbedHandoff(env.DB, doc.docId, h, T + 59_000)).toBeNull();
 
       // Wrong nonce, other document, an expired row and a row nobody wrote all look alike.
-      await putEmbedHandoff(env.DB, doc.docId, h, owner, T, "test", T + 86_400_000);
+      await putEmbedHandoff(env.DB, doc.docId, h, owner, T);
       for (const body of [
         { doc: doc.docId, nonce: newNonce() },
         { doc: other.docId, nonce },
@@ -2201,7 +2146,7 @@ describe("an invited-only document", () => {
       expect((await getFrom(`${API}/embed/token`, {}, OPEN)).status).toBe(404);
 
       // A claim from a client that has used its allowance is told to slow down, and takes nothing.
-      await putEmbedHandoff(env.DB, doc.docId, h, owner, Date.now(), "test", Date.now() + 86_400_000);
+      await putEmbedHandoff(env.DB, doc.docId, h, owner, Date.now());
       const refusing = { limit: async () => ({ success: false }) } as unknown as RateLimit;
       const limited = await claim({ doc: doc.docId, nonce }, { ...OPEN, EMBED_TOKEN_LIMITER: refusing });
       expect(limited.status).toBe(400);
@@ -3452,9 +3397,11 @@ describe("GET /d/{docId}/threads", () => {
       for (const principal of [doc.owner, invited]) {
         const body = (await (await getFrom(`${doc.host}/d/${doc.docId}/threads`, { headers: { cookie: await cookieFor(doc, principal) } }, HOSTS)).json()) as Served;
         expect(typeof body.readTicket).toBe("string");
-        // No reader or stable identifier is exposed to the document script.
-        expect(await validReadTicket(env.DB, "k".repeat(32), doc.docId, body.readTicket!, Date.now())).toBe(true);
-        expect(body.readTicket).not.toContain(principal);
+        // It names the document and an expiry, never who asked.
+        const claims = await verifyPayload("k".repeat(32), "threads-read", body.readTicket!, Date.now());
+        const { d, ...rest } = claims!;
+        expect(d).toBe(doc.docId);
+        expect(Object.keys(rest)).toEqual(["exp"]);
         tickets.push(body.readTicket!);
       }
 

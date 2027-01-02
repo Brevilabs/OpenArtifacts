@@ -374,13 +374,6 @@ Worker already deployed**: add nullable columns, do not drop or rename ones the
 live code still uses, and split anything else into two releases — widen, deploy,
 backfill, then narrow in a later migration.
 
-Apply `0021_browser_signout.sql` before deploying browser sign-out. It adds a
-table and two nullable columns. Existing sessions still work. Users may need to
-reopen private links or sign in to Share once to replace older credentials.
-Deploy the account site first for uninterrupted sign-out. Cut over all Worker
-traffic together. Keep the revocation checks in any rollback. Older Workers
-ignore the revocation table and would accept revoked credentials until expiry.
-
 The one migration that ignores this is `0002`, which drops and recreates every
 table. It was applied before there were users or data, where a few minutes of
 `500`s cost nothing. That licence expires the day someone else is publishing.

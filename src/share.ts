@@ -168,7 +168,7 @@ export async function handleShare(
   if (writing && !sameOriginPost(request, url, true)) return READER_NOT_FOUND();
 
   const next = `${SHARE_PREFIX}/${docId}`;
-  const accountId = (await readSession(env.DB, request, secret, Date.now()))?.accountId ?? null;
+  const accountId = await readSession(request, secret, Date.now());
   const email = accountId === null ? null : await accountEmail(env.DB, accountId);
   if (accountId === null || email === null) {
     // No one is signed in. A live public document shows Copy link, because

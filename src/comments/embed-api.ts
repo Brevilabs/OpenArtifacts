@@ -36,7 +36,7 @@ import { verifyFrameToken } from "../frame-token.js";
 import { isDocId } from "../ids.js";
 import { EMBED_API_PREFIX } from "../paths.js";
 import { readerSecret } from "../reader-config.js";
-import { THREADS_READ_HEADER, validReadTicket } from "../session.js";
+import { THREADS_READ_HEADER, verifyPayload } from "../session.js";
 import { NO_STORE, type Caller } from "./access.js";
 import { commentRoute } from "./routes.js";
 import { listThreads, setName } from "./service.js";
@@ -59,8 +59,8 @@ export async function handleCommentsEmbed(
   const anonymousList = comments && request.method === "GET" && extra[0] === "threads" && extra.length === 1 &&
     !request.headers.has("authorization");
   if (anonymousList) {
-    const ticket = await validReadTicket(env.DB, readerSecret(env)!, docId!, request.headers.get(THREADS_READ_HEADER), now);
-    return await listThreads(env, url, null, docId!, ticket);
+    const ticket = await verifyPayload(readerSecret(env)!, "threads-read", request.headers.get(THREADS_READ_HEADER), now);
+    return await listThreads(env, url, null, docId!, ticket?.d === docId);
   }
 
   const identity = await verifyFrameToken(request, env, account ? null : docId!, now);

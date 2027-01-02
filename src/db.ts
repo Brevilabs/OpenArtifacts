@@ -1245,20 +1245,17 @@ export async function putEmbedHandoff(
   h: string,
   accountId: string,
   nowMs: number,
-  sessionId: string,
-  tokenExpiresAt: number,
 ): Promise<void> {
   await db.batch([
     db.prepare("DELETE FROM embed_handoffs WHERE expires_at <= ?").bind(nowMs),
     db
       .prepare(
-        `INSERT INTO embed_handoffs (h, doc_id, account_id, expires_at, session_id, token_expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(h) DO UPDATE SET doc_id = excluded.doc_id, session_id = excluded.session_id,
-           token_expires_at = excluded.token_expires_at,
+        `INSERT INTO embed_handoffs (h, doc_id, account_id, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(h) DO UPDATE SET doc_id = excluded.doc_id,
            account_id = excluded.account_id, expires_at = excluded.expires_at`,
       )
-      .bind(h, docId, accountId, Math.min(nowMs + EMBED_HANDOFF_TTL_MS, tokenExpiresAt), sessionId, tokenExpiresAt),
+      .bind(h, docId, accountId, nowMs + EMBED_HANDOFF_TTL_MS),
   ]);
 }
 
@@ -1272,13 +1269,14 @@ export async function takeEmbedHandoff(
   docId: string,
   h: string,
   nowMs: number,
-) {
-  return db.prepare(
-    `DELETE FROM embed_handoffs WHERE h = ? AND doc_id = ? AND expires_at > ?
-       AND session_id IS NOT NULL AND NOT EXISTS (
-         SELECT 1 FROM revoked_browser_sessions WHERE id = embed_handoffs.session_id
-       ) RETURNING account_id, session_id, token_expires_at`,
-  ).bind(h, docId, nowMs).first<{ account_id: string; session_id: string; token_expires_at: number }>();
+): Promise<string | null> {
+  const row = await db
+    .prepare(
+      "DELETE FROM embed_handoffs WHERE h = ? AND doc_id = ? AND expires_at > ? RETURNING account_id",
+    )
+    .bind(h, docId, nowMs)
+    .first<{ account_id: string }>();
+  return row?.account_id ?? null;
 }
 
 /** What a poll needs to decide what to tell the terminal. */

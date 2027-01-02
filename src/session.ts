@@ -4,15 +4,15 @@
  * an OAuth handshake to the browser that started it, and the Share popover's
  * per-document token and the cookie that binds its sign-in popup.
  *
- * These are an HMAC over a short JSON payload, keyed by
- * `READER_SESSION_SECRET`. A browser session and the credentials it issues
- * share a revocation id. Only signed-out sessions require storage.
+ * All of them are an HMAC over a short JSON payload, keyed by
+ * `READER_SESSION_SECRET`. Stateless on purpose: there is no session table to
+ * read on a request, and signing out clears the cookie. What each one is worth
+ * is decided by the code that checks it, not by anything in the value.
  *
  * **The purpose is part of the signed input.** A value minted for one purpose
  * fails the MAC check for every other, so a URL grant cannot be replayed as a
  * session and a session cannot be presented as a grant.
  */
-import { sha256Hex } from "./hash.js";
 import { isDocId } from "./ids.js";
 import { EMBED_SIGNIN_PATH, HOME_PATH, OPEN_PREFIX, SHARE_PREFIX, docPath, parseDocPath } from "./paths.js";
 
@@ -31,8 +31,10 @@ export const LOGIN_COOKIE = "__Host-oa_login";
  *
  * `share-token` is the Share popover's credential, one account and one
  * document, and `embed-signin` is the ten-minute cookie that ties the popup's
- * return from a provider to the request that opened it. The comments read
- * ticket is sealed separately because it passes through publisher scripts.
+ * return from a provider to the request that opened it. `threads-read` is the
+ * comments frame's read ticket: one document, no account, minted behind the
+ * grant cookie, and it reads only the threads JSON that page already holds. Neither is a session,
+ * and no session, grant, login or signup value verifies as either.
  */
 export type Purpose =
   | "session"
@@ -43,7 +45,8 @@ export type Purpose =
   | "email-code"
   | "email-recipient-v1"
   | "share-token"
-  | "embed-signin";
+  | "embed-signin"
+  | "threads-read";
 
 /**
  * How long a comments read ticket is good for. The page relays a fresh one with
@@ -168,62 +171,10 @@ export function cookie(name: string, value: string, maxAgeSeconds: number): stri
   return `${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
 }
 
-/** A signed session id is not a bearer credential. Older sessions lack the
- * random id, so use a digest of their signed body until they expire. */
-export async function readSession(db: D1Database, request: Request, secret: string, now: number) {
-  const token = readCookie(request, SESSION_COOKIE);
-  const claims = await verifyPayload(secret, "session", token, now);
-  if (!token || typeof claims?.a !== "string") return null;
-  const id = claims.s ?? await sha256Hex(token.split(".")[0]!);
-  return await revoked(db, id) ? null : { accountId: claims.a, id, expiresAt: Number(claims.exp) };
-}
-
-export async function revoked(db: D1Database, id: string): Promise<boolean> {
-  return (await db.prepare("SELECT 1 FROM revoked_browser_sessions WHERE id = ?").bind(id).first()) !== null;
-}
-
-/** All derived credentials expire with the session or sooner. Sweep expired
- * records on the only write path. No scheduled job is needed. */
-export async function revokeSession(db: D1Database, request: Request, secret: string, now: number) {
-  const session = await readSession(db, request, secret, now);
-  if (!session) return;
-  await db.batch([
-    db.prepare("DELETE FROM revoked_browser_sessions WHERE expires_at <= ?").bind(now),
-    db.prepare("INSERT OR IGNORE INTO revoked_browser_sessions (id, expires_at) VALUES (?, ?)")
-      .bind(session.id, session.expiresAt),
-  ]);
-}
-
-// Publisher scripts see a read ticket. Keep its revocation id opaque and
-// unlinkable across requests, including two reads of the same document.
-async function ticketKey(secret: string) {
-  const key = await crypto.subtle.digest("SHA-256", encoder.encode("threads-read-v2." + secret));
-  return crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
-}
-
-export async function issueReadTicket(secret: string, doc: string, sessionId: string, exp: number) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = encoder.encode(JSON.stringify({ s: sessionId, exp }));
-  const sealed = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(doc) }, await ticketKey(secret), data,
-  );
-  return toBase64Url(new Uint8Array([...iv, ...new Uint8Array(sealed)]));
-}
-
-export async function validReadTicket(db: D1Database, secret: string, doc: string, ticket: string | null, now: number) {
-  if (!ticket || ticket.length > 256) return false;
-  const bytes = fromBase64Url(ticket);
-  if (!bytes) return false;
-  try {
-    const data = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: encoder.encode(doc) },
-      await ticketKey(secret), bytes.slice(12),
-    );
-    const { s, exp } = JSON.parse(new TextDecoder().decode(data));
-    return exp > now && (s === "cli" || !(await revoked(db, s)));
-  } catch {
-    return false;
-  }
+/** The account a request's session cookie names, or null when signed out. */
+export async function readSession(request: Request, secret: string, now: number): Promise<string | null> {
+  const session = await verifyPayload(secret, "session", readCookie(request, SESSION_COOKIE), now);
+  return typeof session?.a === "string" ? session.a : null;
 }
 
 /** The one query a return path may carry: the share page's request for its sign-in page. */
@@ -263,17 +214,12 @@ export function popupPath(candidate: string): string | null {
 
 /** Sign `accountId` in and send the browser on to `location`. */
 export async function sessionRedirect(
-  db: D1Database,
-  request: Request,
   secret: string,
   accountId: string,
   location: string,
   now: number,
 ): Promise<Response> {
-  // A successful account switch replaces the cookie. Revoke the outgoing
-  // session here, so cancelling the sign-in popup has no side effects.
-  await revokeSession(db, request, secret, now);
-  const session = await signPayload(secret, "session", { a: accountId, s: crypto.randomUUID() }, now + SESSION_TTL_MS);
+  const session = await signPayload(secret, "session", { a: accountId }, now + SESSION_TTL_MS);
   return new Response(null, {
     status: 303,
     headers: {

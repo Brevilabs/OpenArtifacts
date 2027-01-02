@@ -483,7 +483,7 @@ async function prove(
   // ties the callback to the browser that asked.
   if (session !== null && account !== null) {
     await endHandshake();
-    return settle(await sessionRedirect(env.DB, request, session.secret, account.id, session.next, now));
+    return settle(await sessionRedirect(session.secret, account.id, session.next, now));
   }
 
   // Only the first callback can hold a proven identity. New identities remain

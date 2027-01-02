@@ -67,7 +67,7 @@ const sessionCookie = (account) => ({
 });
 
 /** A per-document token the Share popover or the comments frame would hold, minted for a test that is not about signing in. */
-const frameToken = (account, doc) => ({ token: `oas_${signed("share-token", { a: account, d: doc, s: "test" })}`, expiresAt: Date.now() + 86_000_000 });
+const frameToken = (account, doc) => ({ token: `oas_${signed("share-token", { a: account, d: doc })}`, expiresAt: Date.now() + 86_000_000 });
 
 function wranglerVars() {
   const text = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8")

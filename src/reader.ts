@@ -18,7 +18,7 @@
  * in `share.ts`.
  *
  * All of it lives on the app host, which is the one place a reader session
- * exists. The session is a signed cookie (`session.ts`), only these
+ * exists. The session is a stateless signed cookie (`session.ts`), only these
  * routes, the share page and the Share popover's popup read it, and `/api/v1` ignores it, so the cookie
  * adds no cross-site surface to the bearer API. The sign-in pages return only
  * to an `/open/…` path, `/share/{docId}` or the Share popover's popup
@@ -75,7 +75,6 @@ import {
   LOGIN_COOKIE,
   macHex,
   readSession,
-  revokeSession,
   returnPath,
   SESSION_COOKIE,
   sessionRedirect,
@@ -105,7 +104,7 @@ const BRAND = "https://openartifacts.ai";
 
 // Each host must clear its own host-only cookies. Send no identity, nonce or
 // return URL across hosts. The button also works with scripts disabled.
-async function hostedSignOut(request: Request, env: Env, now: number): Promise<Response> {
+async function hostedSignOut(): Promise<Response> {
   // An older account site cannot finish this operation. Check only on
   // sign-out, without forwarding the visitor's cookies or following redirects.
   const receiver = BRAND + "/account/sign-out";
@@ -119,7 +118,6 @@ async function hostedSignOut(request: Request, env: Env, now: number): Promise<R
       actions: '<div class="actions"><form method="post" action="/signin/sign-out"><button>Try again</button></form></div>',
     }, 503);
   }
-  await revokeSession(env.DB, request, readerSecret(env)!, now);
   const submit = 'try{new BroadcastChannel("oa-sign-out").postMessage("out")}catch{}document.forms[0].submit()';
   const response = readerPage({
     title: "Signing out",
@@ -160,7 +158,7 @@ export async function handleReader(
         (origin === BRAND || origin === "https://www.openartifacts.ai")) {
       const secret = readerSecret(env);
       if (!secret) return READER_NOT_FOUND();
-      const id = (await readSession(env.DB, request, secret, now))?.accountId ?? null;
+      const id = await readSession(request, secret, now);
       const signedIn = id !== null && (await accountEmail(env.DB, id)) !== null;
       return Response.json({ signedIn }, { headers: {
         "access-control-allow-origin": origin, "access-control-allow-credentials": "true",
@@ -168,7 +166,7 @@ export async function handleReader(
       } });
     }
     if (url.pathname === `${SIGNIN_PREFIX}/sign-out` && request.method === "POST" &&
-        (origin === BRAND || origin === HOSTED_APP)) return hostedSignOut(request, env, now);
+        (origin === BRAND || origin === HOSTED_APP)) return hostedSignOut();
   }
 
   const [section, provider, ...extra] = url.pathname
@@ -190,10 +188,9 @@ export async function handleReader(
   if (provider !== undefined) return READER_NOT_FOUND();
   if (section === "email") return await mailCode(request, env, form, next, now, analytics);
   if (section === "code") return await verifyCode(request, env, form, next, now);
-  if (section === "confirm") return await confirm(request, env, form, next, now);
-  if (section === "confirm-email") return await confirmEmail(request, env, form, next, now);
+  if (section === "confirm") return await confirm(env, form, next, now);
+  if (section === "confirm-email") return await confirmEmail(env, form, next, now);
   if (section === "out") {
-    await revokeSession(env.DB, request, readerSecret(env)!, now);
     return new Response(null, {
       status: 303,
       headers: {
@@ -235,9 +232,8 @@ async function open(request: Request, url: URL, env: Env, now: number): Promise<
   if (route === null) return READER_NOT_FOUND();
   const next = docPath(OPEN_PREFIX, route);
 
-  const session = await readSession(env.DB, request, secret, now);
-  if (!session) return signIn(env, next);
-  const { accountId } = session;
+  const accountId = await readSession(request, secret, now);
+  if (accountId === null) return signIn(env, next);
 
   const found = await findReadableDoc(env.DB, route.docId, route.pinned, accountId);
   if (found !== null && found.deleted_at === null) {
@@ -245,7 +241,7 @@ async function open(request: Request, url: URL, env: Env, now: number): Promise<
       return servingRedirect(`https://${servingHost}${docPath(SERVING_PREFIX, route)}`, 302);
     }
     if (found.allowed) {
-      const grant = await grantUrl(env, found.owner, route, accountId, now, found.origin_code, session);
+      const grant = await grantUrl(env, found.owner, route, accountId, now, found.origin_code);
       if (grant !== null) return servingRedirect(grant.url, 302);
     }
   }
@@ -281,7 +277,7 @@ async function requestAccess(
   if (secret === null || !sameOriginPost(request, url, true)) return READER_NOT_FOUND();
 
   const next = docPath(OPEN_PREFIX, { docId, pinned: null });
-  const accountId = (await readSession(env.DB, request, secret, now))?.accountId ?? null;
+  const accountId = await readSession(request, secret, now);
   if (accountId === null) return signIn(env, next);
   const email = await accountEmail(env.DB, accountId);
   if (email === null) return signIn(env, next);
@@ -364,7 +360,7 @@ async function start(
  * as `confirmEmail` does, rather than a failure: the handshake is still live and
  * the person has only to tick it.
  */
-async function confirm(request: Request, env: Env, form: URLSearchParams, next: string, now: number): Promise<Response> {
+async function confirm(env: Env, form: URLSearchParams, next: string, now: number): Promise<Response> {
   const secret = readerSecret(env);
   const token = form.get(CONFIRM_TOKEN_FIELD);
   // Only a reader handshake's token: a device approval's token must never end
@@ -403,7 +399,7 @@ async function confirm(request: Request, env: Env, form: URLSearchParams, next: 
     .bind(userCode)
     .first<{ account_id: string | null }>();
   return spent?.account_id
-    ? await sessionRedirect(env.DB, request, secret, spent.account_id, next, now)
+    ? await sessionRedirect(secret, spent.account_id, next, now)
     : SIGNIN_FAILED();
 }
 
@@ -556,7 +552,7 @@ async function verifyCode(
   // The mailbox is proved. Now, and only now, what the address is.
   const account = await accountOf(env, email);
   if (account?.providerBacked) return signIn(env, next, PROVIDER_BACKED_NOTE);
-  if (account !== null) return await sessionRedirect(env.DB, request, secret, account.id, next, now);
+  if (account !== null) return await sessionRedirect(secret, account.id, next, now);
 
   const signup = await signPayload(secret, "signup", { e: email }, now + SIGNIN_TTL_MS);
   return termsPage(email, next, { action: `${SIGNIN_PREFIX}/confirm-email`, field: "signup_token", token: signup });
@@ -571,7 +567,7 @@ async function verifyCode(
  * GitHub sign-in for the same address can land between the code and this press,
  * and an account a provider now backs must not be handed a session by a code.
  */
-async function confirmEmail(request: Request, env: Env, form: URLSearchParams, next: string, now: number): Promise<Response> {
+async function confirmEmail(env: Env, form: URLSearchParams, next: string, now: number): Promise<Response> {
   const secret = readerSecret(env);
   if (secret === null) return SIGNIN_FAILED();
   const signup = await verifyPayload(secret, "signup", form.get("signup_token"), now);
@@ -587,5 +583,5 @@ async function confirmEmail(request: Request, env: Env, form: URLSearchParams, n
 
   const created = await findOrCreateAccount(env.DB, newAccountId(), email, now, defaultPlan(env));
   if ((await accountOf(env, email))?.providerBacked) return signIn(env, next, PROVIDER_BACKED_NOTE);
-  return await sessionRedirect(env.DB, request, secret, created.id, next, now);
+  return await sessionRedirect(secret, created.id, next, now);
 }
