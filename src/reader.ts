@@ -9,6 +9,8 @@
  * POST /signin/code              trade the code for a session, or on to the Terms
  * POST /signin/confirm           accept the Terms for a first-time provider account
  * POST /signin/confirm-email     accept the Terms for a first-time emailed-code account
+ * GET  /signin/session           hosted landing page's signed-in indicator
+ * POST /signin/sign-out          sign out of both hosted sites in this browser
  * POST /signin/out               clear the session ("Use another account")
  * ```
  *
@@ -48,7 +50,7 @@ import {
   sweepExpired,
 } from "./db.js";
 import { codeMessage, emailConfigured, recordEmailDelivery, requestMessage, sendEmail } from "./email.js";
-import { sha256Hex } from "./hash.js";
+import { scriptHashSource, sha256Hex } from "./hash.js";
 import { isDocId, newAccountId, newHandshakeToken } from "./ids.js";
 import { sameOriginPost, withinClientLimit, withinLimit } from "./limits.js";
 import { OPEN_PREFIX, SERVING_PREFIX, SHARE_PREFIX, SIGNIN_PREFIX, docPath, parseDocPath } from "./paths.js";
@@ -58,6 +60,7 @@ import { readerSecret } from "./reader-config.js";
 import {
   codePage,
   notAvailablePage,
+  READER_CSP,
   READER_NOT_FOUND,
   readerPage,
   requestSentPage,
@@ -96,6 +99,39 @@ function requestRoute(pathname: string): string | null {
   return docId !== undefined && isDocId(docId) && action === "request" && extra.length === 0 ? docId : null;
 }
 
+export const HOSTED_APP = "https://app.openartifacts.ai";
+const BRAND = "https://openartifacts.ai";
+
+// Each host must clear its own host-only cookies. Send no identity, nonce or
+// return URL across hosts. The button also works with scripts disabled.
+async function hostedSignOut(): Promise<Response> {
+  // An older account site cannot finish this operation. Check only on
+  // sign-out, without forwarding the visitor's cookies or following redirects.
+  const receiver = BRAND + "/account/sign-out";
+  const ready = await fetch(receiver, {
+    method: "HEAD", redirect: "manual", headers: { "cache-control": "no-cache" }, signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  if (ready?.status !== 204) {
+    return readerPage({
+      title: "Sign-out unavailable", heading: "You’re still signed in.",
+      message: "We couldn’t reach the account site. Try signing out again in a moment.",
+      actions: '<div class="actions"><form method="post" action="/signin/sign-out"><button>Try again</button></form></div>',
+    }, 503);
+  }
+  const submit = 'try{new BroadcastChannel("oa-sign-out").postMessage("out")}catch{}document.forms[0].submit()';
+  const response = readerPage({
+    title: "Signing out",
+    heading: "Signing out…",
+    message: "Continue to finish signing out of your account in this browser.",
+    actions: `<div class="actions"><form method="post" action="${receiver}"><button type="submit">Finish signing out</button></form></div><script>${submit}</script>`,
+  }, 200, `${READER_CSP}; script-src ${await scriptHashSource(submit)}; form-action ${BRAND}`);
+  // A cross-origin form needs a real Origin for the receiving site's check.
+  response.headers.set("referrer-policy", "strict-origin");
+  response.headers.append("set-cookie", cookie(SESSION_COOKIE, "", 0));
+  response.headers.append("set-cookie", cookie(LOGIN_COOKIE, "", 0));
+  return response;
+}
+
 export async function handleReader(
   request: Request,
   url: URL,
@@ -114,11 +150,29 @@ export async function handleReader(
     return request.method === "GET" ? await open(request, url, env, now) : READER_NOT_FOUND();
   }
 
+  // Only the hosted brand site can check session state. Do not expose the
+  // account, its email or its pages to landing-page scripts.
+  if (url.origin === HOSTED_APP) {
+    const origin = request.headers.get("origin");
+    if (url.pathname === `${SIGNIN_PREFIX}/session` && request.method === "GET" && origin === BRAND) {
+      const secret = readerSecret(env);
+      if (!secret) return READER_NOT_FOUND();
+      const id = await readSession(request, secret, now);
+      const signedIn = id !== null && (await accountEmail(env.DB, id)) !== null;
+      return Response.json({ signedIn }, { headers: {
+        "access-control-allow-origin": origin, "access-control-allow-credentials": "true",
+        "cache-control": "no-store", vary: "Origin",
+      } });
+    }
+    if (url.pathname === `${SIGNIN_PREFIX}/sign-out` && request.method === "POST" &&
+        (origin === BRAND || origin === HOSTED_APP)) return hostedSignOut();
+  }
+
   const [section, provider, ...extra] = url.pathname
     .slice(SIGNIN_PREFIX.length)
     .split("/")
     .filter(Boolean);
-  // Every sign-in route is a POST from one of our own pages. A cross-site form
+  // The remaining sign-in routes require a POST from our own pages. A cross-site form
   // cannot start a handshake, sign anyone in as somebody else or sign anyone
   // out. A browser that sends no Fetch Metadata is held to `Origin`; only a
   // request carrying neither (curl, the tests) passes on its absence.
