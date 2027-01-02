@@ -89,18 +89,16 @@ describe("Hosted browser session", () => {
     const me = await account();
     const path = app + "/signin/session";
     const headers = await session(me.id);
-    for (const origin of [brand, "https://www.openartifacts.ai"]) {
-      const res = await get(path, hosts, { ...headers, origin });
-      expect(res.headers.get("access-control-allow-origin")).toBe(origin);
-      expect(res.headers.get("access-control-allow-credentials")).toBe("true");
-      expect(res.headers.get("cache-control")).toBe("no-store");
-      expect(await res.json()).toEqual({ signedIn: true });
-    }
+    const status = await get(path, hosts, { ...headers, origin: brand });
+    expect(status.headers.get("access-control-allow-origin")).toBe(brand);
+    expect(status.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(status.headers.get("cache-control")).toBe("no-store");
+    expect(await status.json()).toEqual({ signedIn: true });
     const expired = await signPayload(SECRET, "session", { a: me.id }, Date.now() - 1000);
     for (const cookie of ["", "__Host-oa_session=bogus", `__Host-oa_session=${expired}`, (await session(newAccountId())).cookie]) {
       expect(await (await get(path, hosts, { cookie, origin: brand })).json()).toEqual({ signedIn: false });
     }
-    for (const origin of ["null", SERVING, brand + ".example.org"]) {
+    for (const origin of ["null", SERVING, "https://www.openartifacts.ai", brand + ".example.org"]) {
       const res = await get(path, hosts, { ...headers, origin });
       expect(res.status).toBe(404);
       expect(res.headers.has("access-control-allow-origin")).toBe(false);

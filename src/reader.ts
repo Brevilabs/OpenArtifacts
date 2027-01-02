@@ -154,8 +154,7 @@ export async function handleReader(
   // account, its email or its pages to landing-page scripts.
   if (url.origin === HOSTED_APP) {
     const origin = request.headers.get("origin");
-    if (url.pathname === `${SIGNIN_PREFIX}/session` && request.method === "GET" &&
-        (origin === BRAND || origin === "https://www.openartifacts.ai")) {
+    if (url.pathname === `${SIGNIN_PREFIX}/session` && request.method === "GET" && origin === BRAND) {
       const secret = readerSecret(env);
       if (!secret) return READER_NOT_FOUND();
       const id = await readSession(request, secret, now);
